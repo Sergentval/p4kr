@@ -1,7 +1,7 @@
 //! p4kr: list, extract and verify the entries of a Data.p4k archive.
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use p4kr_core::dcb::{skip_filter, without_skipped, write_outputs};
+use p4kr_core::dcb::{skip_filter, without_skipped, write_outputs_with};
 use p4kr_core::extract::{Extras, Options, extract_with};
 use p4kr_core::{Archive, Filter, Key, Verify};
 use p4kr_cryxml::{Outcome, convert};
@@ -62,6 +62,8 @@ enum Cmd {
         xml: bool,
         #[command(flatten)]
         skip: SkipRecords,
+        #[command(flatten)]
+        pointers: StablePointers,
         /// No progress bar
         #[arg(long)]
         quiet: bool,
@@ -89,6 +91,8 @@ enum Cmd {
         threads: usize,
         #[command(flatten)]
         skip: SkipRecords,
+        #[command(flatten)]
+        pointers: StablePointers,
         /// No progress bar
         #[arg(long)]
         quiet: bool,
@@ -125,6 +129,15 @@ struct SkipRecords {
     /// `libs/foundry/records/contracts`), case-sensitive, repeatable; with extract: needs --xml
     #[arg(long = "skip-record", value_name = "PATH")]
     paths: Vec<String>,
+}
+
+#[derive(Args)]
+struct StablePointers {
+    /// DataForge weak pointers name the record and path that hold their target
+    /// (`Type[<guid>/<path>]`) instead of its pool index (`Type[XXXX]`), which shifts every patch;
+    /// differs from unforge; with extract: needs --xml
+    #[arg(long = "stable-pointers")]
+    on: bool,
 }
 
 #[derive(Args)]
@@ -193,6 +206,7 @@ struct Mode {
     verify: Verify,
     fail_fast: bool,
     xml: bool,
+    stable_pointers: bool,
     quiet: bool,
 }
 
@@ -220,6 +234,7 @@ fn run_read(
         progress: Some(bar.counter()),
         records: Some(bar.records()),
         skip_records: skip,
+        stable_pointers: mode.stable_pointers,
     };
     let result = extract_with(&a, &indices, &opts, &extras);
     bar.finish();
@@ -241,13 +256,21 @@ fn run_read(
     }
 }
 
-fn run_dcb(
-    input: &Path,
-    out: &Path,
+/// Settings of `p4kr dcb`, apart from the input and the output folder.
+struct DcbMode<'a> {
     threads: usize,
-    skip: Option<&Filter>,
+    skip: Option<&'a Filter>,
+    stable_pointers: bool,
     quiet: bool,
-) -> Result<u8, u8> {
+}
+
+fn run_dcb(input: &Path, out: &Path, mode: &DcbMode<'_>) -> Result<u8, u8> {
+    let DcbMode {
+        threads,
+        skip,
+        stable_pointers,
+        quiet,
+    } = *mode;
     let data = std::fs::read(input).map_err(|e| {
         eprintln!("cannot read: {e}");
         1
@@ -258,13 +281,14 @@ fn run_dcb(
     })?;
     let (outputs, skipped) = without_skipped(db.outputs(), skip);
     let bar = progress::Progress::start_records(outputs.len(), quiet, CLI_LANG);
-    let result = write_outputs(
+    let result = write_outputs_with(
         &db,
         &outputs,
         out,
         &HashSet::new(),
         threads,
         Some(bar.counter()),
+        stable_pointers,
     );
     bar.finish();
     let d = result.map_err(|e| {
@@ -376,16 +400,22 @@ fn run(cmd: Option<Cmd>) -> Result<u8, u8> {
             fail_fast,
             xml,
             skip,
+            pointers,
             quiet,
         } => {
             if !xml && !skip.paths.is_empty() {
                 eprintln!("--skip-record needs --xml");
                 return Err(2);
             }
+            if !xml && pointers.on {
+                eprintln!("--stable-pointers needs --xml");
+                return Err(2);
+            }
             let mode = Mode {
                 verify: if verify { Verify::Full } else { Verify::Crc },
                 fail_fast,
                 xml,
+                stable_pointers: pointers.on,
                 quiet,
             };
             let skip = skip_filter(&skip.paths);
@@ -401,6 +431,7 @@ fn run(cmd: Option<Cmd>) -> Result<u8, u8> {
                 verify: Verify::Full,
                 fail_fast: false,
                 xml: false,
+                stable_pointers: false,
                 quiet,
             };
             run_read(&archive, &read, &sel, None, mode, None)
@@ -410,13 +441,17 @@ fn run(cmd: Option<Cmd>) -> Result<u8, u8> {
             out,
             threads,
             skip,
+            pointers,
             quiet,
         } => run_dcb(
             &input,
             &out,
-            threads,
-            skip_filter(&skip.paths).as_ref(),
-            quiet,
+            &DcbMode {
+                threads,
+                skip: skip_filter(&skip.paths).as_ref(),
+                stable_pointers: pointers.on,
+                quiet,
+            },
         ),
         Cmd::Xml { input, output } => run_xml(&input, &output),
         Cmd::Cat {

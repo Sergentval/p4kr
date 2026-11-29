@@ -359,6 +359,21 @@ pub fn skip_matched_nothing(l: Lang) -> String {
     )
 }
 
+/// With `--stable-pointers`: weak pointer fields named by their owner; the others keep the pool index.
+pub fn stable_pointers(l: Lang, source: Option<&str>, resolved: usize, total: usize) -> String {
+    let prefix = source.map_or_else(String::new, |name| format!("{name}{}", prompt_separator(l)));
+    let kept = total - resolved;
+    match l {
+        Lang::En => format!(
+            "{prefix}{resolved} of {} named by their owner, {kept} kept as a pool index",
+            count(total, "weak pointer", "weak pointers")
+        ),
+        Lang::Fr => format!(
+            "{prefix}{resolved} pointeur(s) faible(s) sur {total} nommé(s) par leur propriétaire, {kept} gardé(s) en index de pool"
+        ),
+    }
+}
+
 /// One record of a `.dcb` that hit an I/O error of the given kind.
 pub fn record_io_error(l: Lang, name: &str, digest: &str, kind: &dyn std::fmt::Display) -> String {
     let sep = prompt_separator(l);

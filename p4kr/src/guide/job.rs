@@ -54,6 +54,8 @@ impl Job {
             progress: Some(bar.counter()),
             records: Some(bar.records()),
             skip_records: None,
+            // The guided mode writes what unforge writes.
+            stable_pointers: false,
         };
         let started = Instant::now();
         let result = extract_with(&self.archive, &self.indices, &opts, &extras);

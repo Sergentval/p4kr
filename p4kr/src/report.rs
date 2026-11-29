@@ -30,12 +30,17 @@ fn failed_lines(lang: Lang, name: &str, d: &DcbReport) -> Vec<String> {
     failed.chain(io).collect()
 }
 
-/// Warnings of a `.dcb`: records over the output cap.
-fn notice_lines(lang: Lang, name: &str, d: &DcbReport) -> Vec<String> {
-    d.oversized
+/// Notices of a `.dcb`: records over the output cap (warnings), then the weak pointers named by
+/// their owner with `--stable-pointers`, prefixed by `source` (the `.dcb` entry) when there is one.
+fn notice_lines(lang: Lang, name: &str, source: Option<&str>, d: &DcbReport) -> Vec<String> {
+    let oversized = d
+        .oversized
         .iter()
-        .map(|path| lang::record_oversized(lang, name, path))
-        .collect()
+        .map(|path| lang::record_oversized(lang, name, path));
+    let pointers = d
+        .pointers
+        .map(|p| lang::stable_pointers(lang, source, p.resolved, p.total));
+    oversized.chain(pointers).collect()
 }
 
 /// Summary of an extraction or a verification. An entry moved aside in favour of a record
@@ -64,7 +69,7 @@ pub fn extract_summary(a: &Archive, r: &Report, xml: bool, lang: Lang) -> Summar
                 records += d.records;
                 dcb_failed |= !d.failed.is_empty();
                 problems.extend(failed_lines(lang, name, d));
-                notices.extend(notice_lines(lang, name, d));
+                notices.extend(notice_lines(lang, name, Some(name), d));
             }
             Err(e) => {
                 dcb_failed = true;
@@ -96,7 +101,7 @@ pub fn dcb_summary(d: &DcbReport, lang: Lang) -> Summary {
     Summary {
         line: lang::dcb_line(lang, d.records, d.failed.len(), d.bytes),
         problems: failed_lines(lang, lang::record_word(lang), d),
-        notices: notice_lines(lang, lang::record_word(lang), d),
+        notices: notice_lines(lang, lang::record_word(lang), None, d),
         code: u8::from(!d.failed.is_empty()),
     }
 }
@@ -289,5 +294,25 @@ mod tests {
         assert_eq!(s.problems.len(), 1);
         assert_eq!(s.problems[0].matches("zstd").count(), 1, "{:?}", s.problems);
         assert!(s.problems[0].contains("zstd: decompression: bad frame"));
+    }
+
+    #[test]
+    fn stable_pointers_are_a_notice_without_effect_on_the_code() {
+        let d = DcbReport {
+            records: 3,
+            pointers: Some(p4kr_core::dcb::PointerCount {
+                resolved: 2,
+                total: 3,
+            }),
+            ..DcbReport::default()
+        };
+        let s = dcb_summary(&d, Lang::En);
+        assert_eq!(s.code, 0);
+        assert_eq!(
+            s.notices,
+            ["2 of 3 weak pointers named by their owner, 1 kept as a pool index"]
+        );
+        let plain = dcb_summary(&DcbReport::default(), Lang::En);
+        assert!(plain.notices.is_empty());
     }
 }

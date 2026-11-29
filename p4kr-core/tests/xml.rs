@@ -88,6 +88,7 @@ fn extraction_writes_the_same_tree_as_unp4k_then_unforge() {
                 progress: Some(&done),
                 records: None,
                 skip_records: None,
+                stable_pointers: false,
             },
         )
         .unwrap();
@@ -136,6 +137,7 @@ fn a_side_file_never_overwrites_another_entry() {
             progress: None,
             records: None,
             skip_records: None,
+            stable_pointers: false,
         },
     )
     .unwrap();
@@ -188,6 +190,7 @@ fn two_side_files_on_one_target_are_both_refused() {
             progress: None,
             records: None,
             skip_records: None,
+            stable_pointers: false,
         },
     )
     .unwrap();
@@ -219,6 +222,7 @@ fn a_failed_side_write_keeps_the_byte_count_exact() {
             progress: Some(&done),
             records: None,
             skip_records: None,
+            stable_pointers: false,
         },
     )
     .unwrap();

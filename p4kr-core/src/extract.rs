@@ -45,6 +45,8 @@ pub struct Extras<'a> {
     pub records: Option<&'a RecordProgress>,
     /// DataForge records left out (see `dcb::skip_filter`); `None` = all written.
     pub skip_records: Option<&'a Filter>,
+    /// Weak pointers name the owner of their target instead of its pool index (`--stable-pointers`).
+    pub stable_pointers: bool,
 }
 
 /// Counters of the DataForge phase. `total` grows by the number of records of each `.dcb` just

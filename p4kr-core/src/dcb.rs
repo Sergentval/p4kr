@@ -4,7 +4,7 @@
 use crate::extract::{TMP_PREFIX, ensure_free, xml_target};
 use crate::select::{Filter, claim_key, has_tmp_prefix, target};
 use crate::{Archive, P4kError, Result};
-use p4kr_dataforge::{Db, DcbError, Output, RecordError, safe_relative};
+use p4kr_dataforge::{Db, DcbError, Instance, Output, Owners, RecordError, safe_relative};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
@@ -31,6 +31,41 @@ pub struct DcbReport {
     pub oversized: Vec<String>,
     /// Records left out on request (`skip_filter`), neither rendered nor written.
     pub skipped: usize,
+    /// With `--stable-pointers`: weak pointer fields of the `.dcb` named by their owner, and all of them.
+    pub pointers: Option<PointerCount>,
+}
+
+/// Weak pointer fields named by their owner (`resolved`) out of `total`; the others keep the pool index.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PointerCount {
+    pub resolved: usize,
+    pub total: usize,
+}
+
+/// Owner addresses of the weak pointer targets of `db` (`p4kr_dataforge::Owners`), both passes in
+/// parallel over every record, skipped ones included: an owner is a place in the `.dcb`.
+fn stable_owners(db: &Db<'_>) -> (Owners, PointerCount) {
+    let records = 0..db.record_count() as u32;
+    let weak: Vec<Vec<Instance>> = records
+        .clone()
+        .into_par_iter()
+        .map(|r| db.weak_targets(r))
+        .collect();
+    let wanted: HashSet<Instance> = weak.iter().flatten().copied().collect();
+    let owned: Vec<_> = records
+        .into_par_iter()
+        .map(|r| db.owned_targets(r, &wanted))
+        .collect();
+    let owners = Owners::collect(owned);
+    let count = PointerCount {
+        resolved: weak
+            .iter()
+            .flatten()
+            .filter(|&&i| owners.address(i).is_some())
+            .count(),
+        total: weak.iter().map(Vec::len).sum(),
+    };
+    (owners, count)
 }
 
 /// Records to leave out: each path is a record path or a folder of records (every record below it),
@@ -350,14 +385,14 @@ struct Slot<'a> {
     gate: &'a Gate,
 }
 
-fn write_one(db: &Db, o: &Output, dir: &Path, slot: &Slot) -> Done {
+fn write_one(db: &Db, o: &Output, dir: &Path, slot: &Slot, owners: Option<&Owners>) -> Done {
     let Some(rel) = usable_relative(&o.path) else {
         return Done::Failed(RecordError::UnsafePath);
     };
     if matches!(slot.gate, Gate::Clash) {
         return Done::Failed(RecordError::Collision);
     }
-    let data = match db.render(o) {
+    let data = match db.render_with(o, owners) {
         Ok(Some(data)) => data,
         Ok(None) => return Done::Skipped,
         Err(e) => return Done::Failed(e),
@@ -401,6 +436,8 @@ fn other(msg: String) -> P4kError {
 /// `.dcb`s in the same folder never write the same one). Returns the summary and the written paths. Error
 /// only if the write cannot start; a failed record does not stop the others.
 /// The `reserved.yielding` entries targeted by a record are first displaced (see `Claim`).
+/// `stable`: weak pointers name the owner of their target (`--stable-pointers`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write_job(
     db: &Db<'_>,
     outputs: &[Output],
@@ -409,6 +446,7 @@ pub(crate) fn write_job(
     threads: usize,
     entry: usize,
     progress: Option<&AtomicUsize>,
+    stable: bool,
 ) -> Result<(DcbReport, Vec<PathBuf>)> {
     std::fs::create_dir_all(dir)?;
     ensure_free(dir)?;
@@ -422,22 +460,26 @@ pub(crate) fn write_job(
         .num_threads(threads)
         .build()
         .map_err(|e| other(e.to_string()))?;
-    let results: Vec<Done> = pool.install(|| {
-        outputs
+    let (results, pointers) = pool.install(|| {
+        let stable = stable.then(|| stable_owners(db));
+        let owners = stable.as_ref().map(|(o, _)| o);
+        let results: Vec<Done> = outputs
             .par_iter()
             .zip(gates.par_iter())
             .enumerate()
             .map(|(n, (o, gate))| {
                 let slot = Slot { n, entry, gate };
-                let done = write_one(db, o, dir, &slot);
+                let done = write_one(db, o, dir, &slot, owners);
                 if let Some(p) = progress {
                     p.fetch_add(1, Relaxed);
                 }
                 done
             })
-            .collect()
+            .collect();
+        (results, stable.map(|(_, count)| count))
     });
-    Ok(tally(outputs, dir, results))
+    let (report, written) = tally(outputs, dir, results);
+    Ok((DcbReport { pointers, ..report }, written))
 }
 
 /// Summary and paths taken (written, plus the side names of displaced entries).
@@ -481,11 +523,24 @@ pub fn write_outputs(
     threads: usize,
     progress: Option<&AtomicUsize>,
 ) -> Result<DcbReport> {
+    write_outputs_with(db, outputs, dir, taken, threads, progress, false)
+}
+
+/// `write_outputs`; `stable`: weak pointers name the owner of their target (`--stable-pointers`).
+pub fn write_outputs_with(
+    db: &Db<'_>,
+    outputs: &[Output],
+    dir: &Path,
+    taken: &HashSet<PathBuf>,
+    threads: usize,
+    progress: Option<&AtomicUsize>,
+    stable: bool,
+) -> Result<DcbReport> {
     let reserved = Reserved {
         taken,
         yielding: &HashSet::new(),
     };
-    write_job(db, outputs, dir, &reserved, threads, 0, progress).map(|(r, _)| r)
+    write_job(db, outputs, dir, &reserved, threads, 0, progress, stable).map(|(r, _)| r)
 }
 
 /// Writes the records of `db` under `dir`.
@@ -591,6 +646,7 @@ fn convert_one(
         threads,
         i,
         extras.records.map(|r| &r.done),
+        extras.stable_pointers,
     )
     .map(|(report, written)| Ok((DcbReport { skipped, ..report }, written)))
 }
@@ -598,6 +654,47 @@ fn convert_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Input of a case of the DataForge golden file.
+    fn golden_input(name: &str) -> Vec<u8> {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../p4kr-dataforge/tests/golden.json")).unwrap();
+        let hex = cases
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .and_then(|c| c["input_hex"].as_str())
+            .unwrap();
+        (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn stable_pointers_are_counted_only_when_asked() {
+        // `weak-pointer`: one weak field, to an instance no record owns (kept as a pool index).
+        let input = golden_input("weak-pointer");
+        let db = Db::open(&input).unwrap();
+        let run = |stable| {
+            let tmp = tempfile::tempdir().unwrap();
+            let none = HashSet::new();
+            let r = write_outputs_with(&db, &db.outputs(), tmp.path(), &none, 2, None, stable);
+            let xml = std::fs::read(tmp.path().join("lib0/a/one.xml")).unwrap();
+            (r.unwrap().pointers, xml)
+        };
+        let (plain, plain_xml) = run(false);
+        let (stable, stable_xml) = run(true);
+        assert_eq!(plain, None);
+        assert_eq!(
+            stable,
+            Some(PointerCount {
+                resolved: 0,
+                total: 1
+            })
+        );
+        assert_eq!(plain_xml, stable_xml);
+    }
 
     #[test]
     fn temporary_names_are_not_usable_record_paths() {
