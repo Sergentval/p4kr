@@ -15,7 +15,7 @@ use crate::tables::{
     FieldDef, RecordDef, StructDef, arr, pointer_parts, reference_guid, type_text,
 };
 use crate::value::{f32_text, f64_text, guid_text};
-use crate::{Db, Fault};
+use crate::{Db, Fault, Instance, Owners};
 use array::Array;
 use p4kr_xmlwrite::names::{NameFault, NameKind, dotnet_name_fault, split_name};
 use p4kr_xmlwrite::{Child, Doc, Element, MAX_OUTPUT};
@@ -39,6 +39,15 @@ const MAX_SCANNED: u64 = 1 << 30;
 /// Deliberate deviation: frames open at once. Inline classes nest with no depth bound;
 /// the reference calls itself recursively for each class and dies well before this number.
 const MAX_FRAMES: usize = 1 << 16;
+
+/// What `--stable-pointers` needs from a record (see `owners`).
+#[derive(Default)]
+pub(crate) struct Trace {
+    /// Targets of weak pointer fields, in reading order (duplicates kept).
+    pub weak: Vec<Instance>,
+    /// Elements of instances reached through an owning edge, in creation order (so by index).
+    pub owned: Vec<(usize, Instance)>,
+}
 
 /// Record abandoned: size or work bounds exceeded.
 pub(crate) enum Halt {
@@ -180,10 +189,33 @@ struct Builder<'d, 'a> {
     size: u64,
     /// Bytes of names and texts read (`MAX_SCANNED`).
     scanned: u64,
+    /// Owner addresses that replace the pool index of weak pointers (`--stable-pointers`).
+    owners: Option<&'d Owners>,
+    trace: Option<Trace>,
 }
 
-/// The tree of record `index`, `None` if it yields no file.
-pub(crate) fn record_doc<'a>(db: &Db<'a>, index: u32) -> Result<Option<Doc<'a>>, Halt> {
+/// The tree of record `index`, `None` if it yields no file; weak pointers to an instance of
+/// `owners` name its owner.
+pub(crate) fn record_doc<'a>(
+    db: &Db<'a>,
+    index: u32,
+    owners: Option<&Owners>,
+) -> Result<Option<Doc<'a>>, Halt> {
+    build(db, index, owners, None).map(|(doc, _)| doc)
+}
+
+/// `record_doc` with the weak targets and owned instances it met.
+pub(crate) fn traced_doc<'a>(db: &Db<'a>, index: u32) -> Result<(Option<Doc<'a>>, Trace), Halt> {
+    build(db, index, None, Some(Trace::default()))
+        .map(|(doc, trace)| (doc, trace.unwrap_or_default()))
+}
+
+fn build<'a>(
+    db: &Db<'a>,
+    index: u32,
+    owners: Option<&Owners>,
+    trace: Option<Trace>,
+) -> Result<(Option<Doc<'a>>, Option<Trace>), Halt> {
     let mut b = Builder {
         db,
         doc: Vec::new(),
@@ -194,15 +226,18 @@ pub(crate) fn record_doc<'a>(db: &Db<'a>, index: u32) -> Result<Option<Doc<'a>>,
         steps: 0,
         size: 0,
         scanned: 0,
+        owners,
+        trace,
     };
-    Ok(match b.record(index)? {
+    let doc = match b.record(index)? {
         Ok(None) => None,
         Ok(Some(root)) => Some(Doc {
             elements: b.doc,
             root: Some(root),
         }),
         Err(fault) => Some(error_doc(&fault)),
-    })
+    };
+    Ok((doc, b.trace))
 }
 
 fn error_doc(fault: &Fault) -> Doc<'static> {
@@ -229,7 +264,7 @@ impl<'a> Builder<'_, 'a> {
             Err(fault) => return Ok(Err(fault)),
         };
         let v = u32::from(rec.variant);
-        let got = match self.struct_at((name, rec.struct_index, v), Pending::Nothing) {
+        let got = match self.struct_at((name, rec.struct_index, v), Pending::Nothing, true) {
             Step::Done(got) => got,
             Step::Push(frame, _) => self.run(frame)?,
         };
@@ -425,6 +460,10 @@ impl<'a> Builder<'_, 'a> {
     /// Abandons element `el`: everything created since it (its content, or leftovers) goes with it.
     fn discard(&mut self, el: usize) -> Node<'a> {
         self.doc.truncate(el);
+        if let Some(t) = &mut self.trace {
+            let kept = t.owned.partition_point(|&(e, _)| e < el);
+            t.owned.truncate(kept);
+        }
         None
     }
 
@@ -544,13 +583,17 @@ impl<'a> Builder<'_, 'a> {
     // --- Structs -------------------------------------------------------------------------------------
 
     /// Reads struct `s`, instance `v`, into an element of the given name (already checked, as the
-    /// reference creates it beforehand): depth or cycle → nothing, no element.
-    fn struct_at(&mut self, target: Target<'a>, pending: Pending) -> Step<'a> {
+    /// reference creates it beforehand): depth or cycle → nothing, no element. `owning`: reached
+    /// through a record, a strong pointer or a strong or class array (not a weak pointer).
+    fn struct_at(&mut self, target: Target<'a>, pending: Pending, owning: bool) -> Step<'a> {
         let (name, s, v) = target;
         if self.structs.len() > MAX_DEPTH || self.structs.contains(&(s, v)) {
             return Step::Done(Ok(None));
         }
         let el = self.push_element(name);
+        if let Some(t) = self.trace.as_mut().filter(|_| owning) {
+            t.owned.push((el, (s, v)));
+        }
         let saved = self.pos;
         self.structs.push((s, v));
         let opened = self.locate(s, v).and_then(|pos| {
@@ -627,7 +670,7 @@ impl<'a> Builder<'_, 'a> {
         match f.data_type {
             CLASS => self.class_field(f),
             STRONG => match self.strong_target() {
-                Ok(Some(target)) => self.struct_at(target, Pending::Strong(*f)),
+                Ok(Some(target)) => self.struct_at(target, Pending::Strong(*f), true),
                 other => Step::Done(other.map(|_| None)),
             },
             WEAK => Step::Done(self.weak_field(f)),
@@ -674,7 +717,15 @@ impl<'a> Builder<'_, 'a> {
         let def = self.struct_def(s)?;
         let name = self.blob(f.name)?;
         let target = self.blob(def.name)?;
-        let el = self.valued(name, Cow::Owned(format!("{target}[{v:04X}]")))?;
+        let instance = (s, u32::from(v));
+        if let Some(t) = &mut self.trace {
+            t.weak.push(instance);
+        }
+        let value = match self.owners.and_then(|o| o.address(instance)) {
+            Some(address) => format!("{target}[{address}]"),
+            None => format!("{target}[{v:04X}]"),
+        };
+        let el = self.valued(name, Cow::Owned(value))?;
         Ok(Some(Item::Elem(el)))
     }
 

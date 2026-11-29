@@ -1,7 +1,7 @@
 //! List of outputs (one file per record path), safe paths and rendering of an output.
 
 use crate::record::{self, Halt};
-use crate::{Db, RecordError};
+use crate::{Db, Owners, RecordError};
 use p4kr_xmlwrite::{Child, Doc, Element, Profile, WriteError, write};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -58,12 +58,21 @@ impl Db<'_> {
 
     /// XML of the output, `None` when the reference writes no file.
     pub fn render(&self, o: &Output) -> Result<Option<Vec<u8>>, RecordError> {
+        self.render_with(o, None)
+    }
+
+    /// `render`, weak pointers to an instance of `owners` naming its owner (`--stable-pointers`).
+    pub fn render_with(
+        &self,
+        o: &Output,
+        owners: Option<&Owners>,
+    ) -> Result<Option<Vec<u8>>, RecordError> {
         if safe_relative(&o.path).is_none() {
             return Err(RecordError::UnsafePath);
         }
         let mut docs = Vec::with_capacity(o.records.len());
         for &index in &o.records {
-            let doc = record::record_doc(self, index).map_err(|h| match h {
+            let doc = record::record_doc(self, index, owners).map_err(|h| match h {
                 Halt::Size => RecordError::TooLarge,
                 Halt::Work => RecordError::TooMuchWork,
             })?;

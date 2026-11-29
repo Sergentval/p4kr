@@ -2,12 +2,17 @@
 
 mod header;
 mod outputs;
+mod owners;
 mod record;
 mod tables;
 #[doc(hidden)]
 pub mod value;
 
-pub use outputs::{Output, has_trace, safe_relative};
+pub use outputs::{Output, SHARED_ROOT, has_trace, safe_relative};
+pub use owners::Owners;
+
+/// An instance of a struct's pool: (struct, index in the pool).
+pub type Instance = (u32, u32);
 
 use header::{Layout, Table};
 #[cfg(test)]

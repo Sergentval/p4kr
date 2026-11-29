@@ -3,7 +3,7 @@
 //! struct shared by 50,000 instances, fanned-out pointers, endless paths and names,
 //! inline classes nested 70,000 levels deep).
 
-use p4kr_dataforge::{Db, RecordError};
+use p4kr_dataforge::{Db, Owners, RecordError};
 use p4kr_xmlwrite::MAX_OUTPUT;
 use std::time::{Duration, Instant};
 
@@ -100,12 +100,14 @@ fn byte_flips_never_panic() {
 const I32: u16 = 0x04;
 const CLASS: u16 = 0x10;
 const STRONG: u16 = 0x110;
+const WEAK: u16 = 0x210;
 const ATTRIBUTE: u16 = 0;
 const SIMPLE_ARRAY: u16 = 2;
 const CLASS_ARRAY: u16 = 3;
 /// Rank of the tables in the file (after the five definition tables).
 const T_I32: usize = 2;
 const T_STRONG: usize = 15;
+const T_WEAK: usize = 16;
 
 #[derive(Default)]
 struct Dcb {
@@ -554,4 +556,98 @@ fn records_sharing_a_path_are_all_written_under_one_root() {
     let alone = text(1);
     assert!(alone.starts_with("<Item.b "), "{alone}");
     assert!(!alone.contains("Records"), "{alone}");
+}
+
+#[test]
+fn stable_pointers_name_the_owner_of_the_target() {
+    // Holder 0 owns Part 0 (strong) and points at it (weak): same record. Holder 1 points at Part 1,
+    // owned by the record `Part.two` itself. Holder 2 points at Part 2, owned by nobody.
+    let mut db = Dcb::default();
+    let none = pointer(u32::MAX, 0xFFFF);
+    let holders = [
+        [pointer(1, 0), pointer(1, 0)].concat(),
+        [none.clone(), pointer(1, 1)].concat(),
+        [none, pointer(1, 2)].concat(),
+    ]
+    .concat();
+    db.structure(
+        "Holder",
+        &[("part", STRONG, ATTRIBUTE, 0), ("link", WEAK, ATTRIBUTE, 0)],
+        3,
+        &holders,
+    );
+    let parts: Vec<u8> = [10i32, 11, 12]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    db.structure("Part", &[("v", I32, ATTRIBUTE, 0)], 3, &parts);
+    db.record("Holder.zero", "a/zero.xml", 0, 0);
+    db.record("Holder.one", "a/one.xml", 0, 1);
+    db.record("Holder.two", "a/two.xml", 0, 2);
+    db.record("Part.two", "a/part.xml", 1, 1);
+    let bytes = db.build();
+    let db = Db::open(&bytes).expect("open");
+    let outputs = db.outputs();
+    let owners = Owners::build(&db);
+    let text = |n: usize, owners: Option<&Owners>| {
+        let xml = db
+            .render_with(&outputs[n], owners)
+            .expect("render")
+            .expect("file");
+        String::from_utf8(xml).expect("utf-8")
+    };
+    let guid = "07070707-0707-0707-0707-070707070707";
+    let zero = text(0, Some(&owners));
+    assert!(
+        zero.contains(&format!("<link value=\"Part[{guid}/part/Part]\" />")),
+        "{zero}"
+    );
+    let one = text(1, Some(&owners));
+    assert!(
+        one.contains(&format!("<link value=\"Part[{guid}]\" />")),
+        "{one}"
+    );
+    let two = text(2, Some(&owners));
+    assert!(two.contains("<link value=\"Part[0002]\" />"), "{two}");
+    // Without owners, the reference's pool index, as before.
+    assert!(text(0, None).contains("<link value=\"Part[0000]\" />"));
+    assert_eq!(db.render(&outputs[0]), db.render_with(&outputs[0], None));
+}
+
+#[test]
+fn stable_pointer_paths_index_same_name_siblings_and_prefer_owning_edges() {
+    // Holder owns Parts 0 and 1 through a strong array, then a weak array also reaches Part 1:
+    // the weak link resolves through the strong array, second `Part`.
+    let mut db = Dcb::default();
+    for v in [0u16, 1] {
+        db.value(T_STRONG, &pointer(1, v));
+    }
+    db.value(T_WEAK, &pointer(1, 1));
+    let holder = [array(1, 0), array(2, 0), pointer(1, 1)].concat();
+    db.structure(
+        "Holder",
+        &[
+            ("seen", WEAK, SIMPLE_ARRAY, 0),
+            ("parts", STRONG, SIMPLE_ARRAY, 0),
+            ("link", WEAK, ATTRIBUTE, 0),
+        ],
+        1,
+        &holder,
+    );
+    let parts: Vec<u8> = [10i32, 11].iter().flat_map(|v| v.to_le_bytes()).collect();
+    db.structure("Part", &[("v", I32, ATTRIBUTE, 0)], 2, &parts);
+    db.record("Holder.one", "a/one.xml", 0, 0);
+    let bytes = db.build();
+    let db = Db::open(&bytes).expect("open");
+    let owners = Owners::build(&db);
+    let xml = db
+        .render_with(&db.outputs()[0], Some(&owners))
+        .expect("render")
+        .expect("file");
+    let xml = String::from_utf8(xml).expect("utf-8");
+    let guid = "07070707-0707-0707-0707-070707070707";
+    assert!(
+        xml.contains(&format!("<link value=\"Part[{guid}/parts/Part[2]]\" />")),
+        "{xml}"
+    );
 }

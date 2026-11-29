@@ -92,7 +92,7 @@ impl<'a> Builder<'_, 'a> {
             _ => return Step::Done(self.value_item(code, (table, label, tag), index)),
         };
         match target {
-            Ok(Some(target)) => self.struct_at(target, Pending::Nothing),
+            Ok(Some(target)) => self.struct_at(target, Pending::Nothing, code != WEAK),
             other => Step::Done(other.map(|_| None)),
         }
     }
