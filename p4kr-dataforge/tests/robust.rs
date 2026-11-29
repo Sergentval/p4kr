@@ -517,3 +517,41 @@ fn seventy_thousand_nested_inline_classes_are_bounded() {
     let (_, _, results) = check_within("inline classes", &bytes, Duration::from_secs(10));
     assert_eq!(results, vec![Err(RecordError::TooMuchWork)]);
 }
+
+#[test]
+fn records_sharing_a_path_are_all_written_under_one_root() {
+    // unforge 4.0.93: a path held by several records is one file, a `Records` root with one child
+    // per record in record order; a path held by one record is unchanged.
+    let mut db = Dcb::default();
+    let items: Vec<u8> = [1i32, 2, 3].iter().flat_map(|v| v.to_le_bytes()).collect();
+    db.structure("Item", &[("v", I32, ATTRIBUTE, 0)], 3, &items);
+    db.record("Item.a", "a/shared.xml", 0, 0);
+    db.record("Item.b", "a/alone.xml", 0, 1);
+    db.record("Item.c", "a/shared.xml", 0, 2);
+    let bytes = db.build();
+    let db = Db::open(&bytes).expect("open");
+    let outputs = db.outputs();
+    let listed: Vec<(&str, &[u32])> = outputs
+        .iter()
+        .map(|o| (o.path.as_str(), o.records.as_slice()))
+        .collect();
+    assert_eq!(
+        listed,
+        [("a/shared.xml", &[0, 2][..]), ("a/alone.xml", &[1][..])]
+    );
+    let text = |n: usize| {
+        let xml = db.render(&outputs[n]).expect("render").expect("file");
+        String::from_utf8(xml).expect("utf-8")
+    };
+    let shared = text(0);
+    assert!(
+        shared.starts_with("<Records __path=\"a/shared.xml\">\r\n  <Item.a "),
+        "{shared}"
+    );
+    let (a, c) = (shared.find("<Item.a "), shared.find("<Item.c "));
+    assert!(a.is_some() && a < c, "{shared}");
+    assert!(shared.ends_with("\r\n</Records>"), "{shared}");
+    let alone = text(1);
+    assert!(alone.starts_with("<Item.b "), "{alone}");
+    assert!(!alone.contains("Records"), "{alone}");
+}

@@ -187,11 +187,12 @@ fn taken_target_is_a_collision_and_keeps_the_existing_file() {
 }
 
 #[test]
-fn duplicate_path_keeps_the_place_of_the_first_and_the_bytes_of_the_last_record() {
+fn duplicate_path_keeps_the_place_of_the_first_and_writes_every_record() {
+    // 3 records, 2 of them on one path: one file holding both (unforge 4.0.93's `Records` root).
     let (input, records) = case("duplicate-path");
     let tmp = tempfile::tempdir().unwrap();
     let report = run(&input, tmp.path(), &HashSet::new());
-    assert_eq!(report.records, 2);
+    assert_eq!(report.records, 3);
     assert!(report.failed.is_empty());
     for r in &records {
         let got = std::fs::read(tmp.path().join(r["path"].as_str().unwrap())).unwrap();
@@ -230,7 +231,7 @@ fn backslash_traversal_is_refused_on_windows_and_nothing_escapes() {
     let db = Db::open(&input).unwrap();
     let outputs = [p4kr_dataforge::Output {
         path: "a\\..\\..\\x.xml".into(),
-        record: 0,
+        records: vec![0],
     }];
     let r = p4kr_core::dcb::write_outputs(&db, &outputs, &out, &HashSet::new(), 2, None).unwrap();
     if cfg!(windows) {

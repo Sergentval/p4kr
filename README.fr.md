@@ -70,6 +70,19 @@ p4kr dcb FICHIER.dcb --out DIR [--skip-record CHEMIN]... [--threads N] [--quiet]
 
 Les XML convertis sont écrits avec des fins de ligne LF sur tous les systèmes. Ils sont identiques octet pour octet à ceux d'unforge exécuté sous Linux ou macOS ; unforge sous Windows écrit des CRLF, seule différence (même arbre XML, la norme XML normalise les fins de ligne). Les enregistrements DataForge sont identiques dans les deux cas.
 
+## Enregistrements DataForge qui partagent un chemin
+
+Plusieurs enregistrements DataForge peuvent avoir le même chemin (en 4.10.3 : 487 chemins, 55 546 enregistrements ; par exemple `tagdatabase.tagdatabase.xml` contient l'enregistrement `TagDatabase` et tous les `Tag`). Ce fichier les contient alors tous, dans l'ordre des enregistrements, sous une seule racine, comme l'écrit unforge 4.0.93 :
+
+```xml
+<Records __path="libs/foundry/records/tagdatabase/tagdatabase.tagdatabase.xml">
+  <TagDatabase.TagDatabase __type="TagDatabase" ... />
+  <Tag.Weapon __type="Tag" ... />
+</Records>
+```
+
+Un chemin tenu par un seul enregistrement s'écrit comme avant, sans cette racine. Le nombre d'enregistrements du résumé compte chaque enregistrement, pas chaque fichier.
+
 ## Collision entre un enregistrement DataForge et une entrée
 
 Quand un enregistrement DataForge a le même chemin qu'une entrée de l'archive déjà extraite (fichier brut ou XML d'à-côté), l'enregistrement prend ce chemin et l'entrée est gardée à côté sous `<nom>.p4k-entry.<extension>` (`<nom>.p4k-entry` sans extension). C'est silencieux et le code de sortie ne change pas (0) : ça arrive à chaque version du jeu (`tagdatabase.tagdatabase.xml`). Restent des erreurs, sans rien déplacer : collision avec un `.dcb`, entre deux enregistrements, entre fichier et dossier, ou nom à côté déjà pris.

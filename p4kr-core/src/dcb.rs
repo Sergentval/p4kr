@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 /// Summary of one `.dcb`.
 #[derive(Debug, Default)]
 pub struct DcbReport {
-    /// Records written.
+    /// Records written: a file whose path several records hold counts each of them.
     pub records: usize,
     /// Failures: sha256 (hex) of the output path, never the path itself.
     pub failed: Vec<(String, RecordError)>,
@@ -447,7 +447,7 @@ fn tally(outputs: &[Output], dir: &Path, results: Vec<Done>) -> (DcbReport, Vec<
     for (o, done) in outputs.iter().zip(results) {
         match done {
             Done::Written(n, moved) => {
-                report.records += 1;
+                report.records += o.records.len();
                 report.bytes += n;
                 if let Some((from, to)) = moved {
                     written.push(to.clone());
@@ -660,7 +660,7 @@ mod tests {
     fn out(p: &str, record: u32) -> Output {
         Output {
             path: p.into(),
-            record,
+            records: vec![record],
         }
     }
 
@@ -696,7 +696,7 @@ mod tests {
     fn same_file_spelled_twice_collides_and_first_wins() {
         let o = |p: &str, record| Output {
             path: p.into(),
-            record,
+            records: vec![record],
         };
         let outs = [o("a/b.xml", 0), o("a//b.xml", 1), o("c.xml", 2)];
         let taken: HashSet<PathBuf> = [PathBuf::from("d/c.xml")].into();
@@ -707,7 +707,7 @@ mod tests {
     fn a_file_and_a_directory_of_the_same_name_collide_and_first_wins() {
         let o = |p: &str, record| Output {
             path: p.into(),
-            record,
+            records: vec![record],
         };
         let outs = [
             o("a", 0),
@@ -729,7 +729,7 @@ mod tests {
         taken.extend([PathBuf::from("d/x.xml")]);
         let outs = [Output {
             path: "x.xml".into(),
-            record: 0,
+            records: vec![0],
         }];
         assert_eq!(clashes(&outs, Path::new("d"), &taken), [true]);
     }

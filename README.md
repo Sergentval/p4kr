@@ -70,6 +70,19 @@ p4kr dcb FILE.dcb --out DIR [--skip-record PATH]... [--threads N] [--quiet]
 
 Converted XML files are written with LF line endings on every system. They are byte-for-byte identical to unforge run on Linux or macOS; unforge on Windows writes CRLF, the only difference (same XML tree, the XML standard normalizes line endings). DataForge records are identical in both cases.
 
+## DataForge records sharing a path
+
+Several DataForge records can have the same path (on 4.10.3: 487 paths, 55,546 records, e.g. `tagdatabase.tagdatabase.xml` holds the `TagDatabase` record and every `Tag`). That file then holds all of them, in record order, under one root, as unforge 4.0.93 writes it:
+
+```xml
+<Records __path="libs/foundry/records/tagdatabase/tagdatabase.tagdatabase.xml">
+  <TagDatabase.TagDatabase __type="TagDatabase" ... />
+  <Tag.Weapon __type="Tag" ... />
+</Records>
+```
+
+A path held by one record is written as before, without this root. The record count in the summary counts every record, not every file.
+
 ## DataForge record vs entry collision
 
 When a DataForge record has the same path as an archive entry already extracted (the raw file or the XML written next to it), the record takes that path and the entry is kept beside it as `<name>.p4k-entry.<extension>` (`<name>.p4k-entry` with no extension). This is silent and the exit code is unchanged (0): it happens on every game build (`tagdatabase.tagdatabase.xml`). These remain errors, with nothing moved: a collision with a `.dcb`, between two records, between a file and a folder, or a side name already taken.
