@@ -44,11 +44,11 @@ On Windows use `p4kr.exe`; the examples use the Unix form.
 
 ```bash
 p4kr list ARCHIVE [selection]
-p4kr extract ARCHIVE --out DIR [selection] [--xml [--skip-record PATH]...] [--verify] [--fail-fast] [--key-file K] [--threads N] [--quiet]
+p4kr extract ARCHIVE --out DIR [selection] [--xml [--skip-record PATH]... [--stable-pointers]] [--verify] [--fail-fast] [--key-file K] [--threads N] [--quiet]
 p4kr verify ARCHIVE [selection] [--key-file K] [--threads N] [--quiet]
 p4kr cat ARCHIVE --exact PATH [--xml] [--key-file K]
 p4kr xml INPUT OUTPUT
-p4kr dcb FILE.dcb --out DIR [--skip-record PATH]... [--threads N] [--quiet]
+p4kr dcb FILE.dcb --out DIR [--skip-record PATH]... [--stable-pointers] [--threads N] [--quiet]
 ```
 
 - `extract --xml` converts binary XML (CryXmlB) in memory between reading and writing; the binary is written as is and the `.xml` next to it, like unp4k then unforge. A failed conversion is counted in the report (exit code 1).
@@ -60,6 +60,7 @@ p4kr dcb FILE.dcb --out DIR [--skip-record PATH]... [--threads N] [--quiet]
 - A `.dcb` file with an unknown format version (only version 8 is supported) or an inconsistent file (sizes, end of file, schema) is refused entirely, with a message saying what and where, and no XML is written. An absolute record path, one containing `..`, or an empty one refuses only that record.
 - A record whose XML would go beyond 256 MiB is not written: p4kr prints a warning with its path, and the exit code is unchanged (0). In 5.0, `libs/foundry/records/contracts/contractgenerator/interstellartransport_guild/ftl/ftl_careerboard.xml` is 4.6 GiB in unforge's output.
 - `--skip-record PATH` (`extract --xml`, `dcb`; repeatable, case-sensitive) leaves out a record path, or every record under a folder (`--skip-record libs/foundry/records/contracts`), as written in the record. A left-out record is neither rendered nor written and does not displace an entry.
+- `--stable-pointers` (`extract --xml`, `dcb`) changes how DataForge weak pointers are written; see below.
 - Progress bar of `extract` and `verify`: on standard error, only if it is a terminal; `--quiet` removes it.
 
 ## Selecting entries
@@ -82,6 +83,20 @@ Several DataForge records can have the same path (on 4.10.3: 487 paths, 55,546 r
 ```
 
 A path held by one record is written as before, without this root. The record count in the summary counts every record, not every file.
+
+## Stable DataForge pointers
+
+unforge writes a DataForge weak pointer as `<field value="Type[XXXX]" />`, where `XXXX` is the target's index in its struct's pool. When a patch adds or removes instances earlier in the pool, every later index shifts, so files whose record did not change are rewritten: on 4.10.2 → 4.10.3, half of the modified files changed only by these indices. The index points to nothing in the output.
+
+With `--stable-pointers`, a weak pointer names where its target is written instead: the GUID (`__ref`) of the record that holds it and the element path inside that record, with a 1-based rank among same-name siblings:
+
+```xml
+<Interaction value="SSharedInteractionParams[ac368e03-e273-4200-b3ee-504b31fbbf48/Components/SEntityInteractableParams/Interactable/SharedInteractions/SSharedInteractionParams[5]]" />
+```
+
+`Type[<guid>]` alone means the record itself. The address changes only if the record holding the target changes. A target is held where it is reached through a record, a strong pointer, or a strong or class array (not a weak array); if several records hold it, the first record wins. A target held nowhere keeps `Type[XXXX]`. p4kr prints how many weak pointers were named, on standard error. On 4.10.3: 1,268,358 of 1,269,233, for about 9 more seconds on 24 cores and 8% more output.
+
+The option is off by default, so the output stays unforge's. The guided mode does not use it.
 
 ## DataForge record vs entry collision
 

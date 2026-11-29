@@ -108,6 +108,13 @@ When a DataForge record has the same path as an archive entry, the record
 is written there and the entry is kept next to it as
 <name>.p4k-entry.<extension>, silently (exit code unchanged).
 
+Several DataForge records can share a path: that file holds all of them
+under a <Records __path="..."> root, like unforge 4.0.93.
+
+--stable-pointers (extract --xml, dcb) writes each DataForge weak pointer as
+Type[<record guid>/<path in the record>] instead of Type[XXXX], an index
+that shifts with every patch. Off by default (output identical to unforge).
+
 A DataForge record whose XML would go beyond 256 MiB is not written, with a
 warning (exit code unchanged). --skip-record PATH (extract --xml, dcb;
 repeatable) leaves out a record or a folder of records, for example:

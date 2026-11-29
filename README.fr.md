@@ -44,11 +44,11 @@ Sous Windows, utilise `p4kr.exe` ; les exemples sont à la forme Unix.
 
 ```bash
 p4kr list ARCHIVE [sélection]
-p4kr extract ARCHIVE --out DIR [sélection] [--xml [--skip-record CHEMIN]...] [--verify] [--fail-fast] [--key-file K] [--threads N] [--quiet]
+p4kr extract ARCHIVE --out DIR [sélection] [--xml [--skip-record CHEMIN]... [--stable-pointers]] [--verify] [--fail-fast] [--key-file K] [--threads N] [--quiet]
 p4kr verify ARCHIVE [sélection] [--key-file K] [--threads N] [--quiet]
 p4kr cat ARCHIVE --exact CHEMIN [--xml] [--key-file K]
 p4kr xml ENTRÉE SORTIE
-p4kr dcb FICHIER.dcb --out DIR [--skip-record CHEMIN]... [--threads N] [--quiet]
+p4kr dcb FICHIER.dcb --out DIR [--skip-record CHEMIN]... [--stable-pointers] [--threads N] [--quiet]
 ```
 
 - `extract --xml` convertit en mémoire les XML binaires (CryXmlB) entre la lecture et l'écriture ; le binaire est écrit tel quel, le `.xml` à côté, comme unp4k puis unforge. Une conversion en échec compte dans le rapport (code 1).
@@ -60,6 +60,7 @@ p4kr dcb FICHIER.dcb --out DIR [--skip-record CHEMIN]... [--threads N] [--quiet]
 - Un `.dcb` de version de format inconnue (seule la 8 est prise en charge) ou incohérent (tailles, fin de fichier, schéma) est refusé en entier, avec un message qui dit quoi et où, et aucun XML n'est écrit. Un chemin d'enregistrement absolu, avec `..` ou vide ne refuse que cet enregistrement.
 - Un enregistrement dont le XML dépasserait 256 Mio n'est pas écrit : p4kr affiche un avertissement avec son chemin, et le code de sortie ne change pas (0). En 5.0, `libs/foundry/records/contracts/contractgenerator/interstellartransport_guild/ftl/ftl_careerboard.xml` fait 4,6 Gio en sortie d'unforge.
 - `--skip-record CHEMIN` (`extract --xml`, `dcb` ; répétable, sensible à la casse) exclut un chemin d'enregistrement, ou tous les enregistrements sous un dossier (`--skip-record libs/foundry/records/contracts`), tel qu'écrit dans l'enregistrement. Un enregistrement exclu n'est ni rendu ni écrit et ne déplace aucune entrée.
+- `--stable-pointers` (`extract --xml`, `dcb`) change l'écriture des pointeurs faibles DataForge ; voir plus bas.
 - Barre de progression de `extract` et `verify` : sur la sortie d'erreur, seulement si c'est un terminal ; `--quiet` la supprime.
 
 ## Choisir les entrées
@@ -82,6 +83,20 @@ Plusieurs enregistrements DataForge peuvent avoir le même chemin (en 4.10.3 : 4
 ```
 
 Un chemin tenu par un seul enregistrement s'écrit comme avant, sans cette racine. Le nombre d'enregistrements du résumé compte chaque enregistrement, pas chaque fichier.
+
+## Pointeurs DataForge stables
+
+unforge écrit un pointeur faible DataForge sous la forme `<champ value="Type[XXXX]" />`, où `XXXX` est l'indice de la cible dans le pool de sa structure. Quand un patch ajoute ou retire des instances plus tôt dans le pool, tous les indices suivants se décalent, et des fichiers dont l'enregistrement n'a pas changé sont réécrits : de 4.10.2 à 4.10.3, la moitié des fichiers modifiés ne changeaient que par ces indices. L'indice ne renvoie à rien dans la sortie.
+
+Avec `--stable-pointers`, un pointeur faible nomme plutôt l'endroit où sa cible est écrite : le GUID (`__ref`) de l'enregistrement qui la contient et le chemin de l'élément dans cet enregistrement, avec un rang (à partir de 1) parmi les frères de même nom :
+
+```xml
+<Interaction value="SSharedInteractionParams[ac368e03-e273-4200-b3ee-504b31fbbf48/Components/SEntityInteractableParams/Interactable/SharedInteractions/SSharedInteractionParams[5]]" />
+```
+
+`Type[<guid>]` seul désigne l'enregistrement lui-même. L'adresse ne change que si l'enregistrement qui contient la cible change. Une cible est contenue là où on l'atteint par un enregistrement, un pointeur fort, ou un tableau fort ou de classes (pas un tableau faible) ; si plusieurs enregistrements la contiennent, le premier l'emporte. Une cible contenue nulle part garde `Type[XXXX]`. p4kr affiche sur la sortie d'erreur combien de pointeurs faibles ont été nommés. En 4.10.3 : 1 268 358 sur 1 269 233, pour environ 9 secondes de plus sur 24 cœurs et 8 % de sortie en plus.
+
+L'option est désactivée par défaut : la sortie reste celle d'unforge. Le mode guidé ne l'utilise pas.
 
 ## Collision entre un enregistrement DataForge et une entrée
 
