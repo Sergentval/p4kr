@@ -112,8 +112,10 @@ les contient tous sous une racine <Records __path="...">, comme unforge 4.0.93.
 
 --stable-pointers (extract --xml, dcb) écrit chaque pointeur faible DataForge
 sous la forme Type[<guid de l'enregistrement>/<chemin dans l'enregistrement>]
-au lieu de Type[XXXX], un indice qui se décale à chaque patch. Désactivée
-par défaut (sortie identique à unforge).
+au lieu de Type[XXXX], un indice qui se décale à chaque patch.
+--bare-pointers écrit Type[] : aucune cible, pour qui ne suit jamais les
+pointeurs faibles. L'une ou l'autre ; les deux sont désactivées par défaut
+(sortie identique à unforge).
 
 Un enregistrement DataForge dont le XML dépasserait 256 Mio n'est pas écrit,
 avec un avertissement (code de sortie inchangé). --skip-record CHEMIN
