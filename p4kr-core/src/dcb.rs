@@ -4,7 +4,9 @@
 use crate::extract::{TMP_PREFIX, ensure_free, xml_target};
 use crate::select::{Filter, claim_key, has_tmp_prefix, target};
 use crate::{Archive, P4kError, Result};
-use p4kr_dataforge::{Db, DcbError, Instance, Output, Owners, RecordError, safe_relative};
+use p4kr_dataforge::{
+    Db, DcbError, Instance, Output, Owners, RecordError, WeakPointers, safe_relative,
+};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
@@ -392,7 +394,8 @@ fn write_one(db: &Db, o: &Output, dir: &Path, slot: &Slot, owners: Option<&Owner
     if matches!(slot.gate, Gate::Clash) {
         return Done::Failed(RecordError::Collision);
     }
-    let data = match db.render_with(o, owners) {
+    let weak = owners.map_or(WeakPointers::PoolIndex, WeakPointers::Owner);
+    let data = match db.render_with(o, weak) {
         Ok(Some(data)) => data,
         Ok(None) => return Done::Skipped,
         Err(e) => return Done::Failed(e),

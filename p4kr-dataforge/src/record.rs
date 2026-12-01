@@ -15,7 +15,7 @@ use crate::tables::{
     FieldDef, RecordDef, StructDef, arr, pointer_parts, reference_guid, type_text,
 };
 use crate::value::{f32_text, f64_text, guid_text};
-use crate::{Db, Fault, Instance, Owners};
+use crate::{Db, Fault, Instance, WeakPointers};
 use array::Array;
 use p4kr_xmlwrite::names::{NameFault, NameKind, dotnet_name_fault, split_name};
 use p4kr_xmlwrite::{Child, Doc, Element, MAX_OUTPUT};
@@ -189,31 +189,31 @@ struct Builder<'d, 'a> {
     size: u64,
     /// Bytes of names and texts read (`MAX_SCANNED`).
     scanned: u64,
-    /// Owner addresses that replace the pool index of weak pointers (`--stable-pointers`).
-    owners: Option<&'d Owners>,
+    /// How weak pointer fields name their target.
+    weak: WeakPointers<'d>,
     trace: Option<Trace>,
 }
 
-/// The tree of record `index`, `None` if it yields no file; weak pointers to an instance of
-/// `owners` name its owner.
+/// The tree of record `index`, `None` if it yields no file; weak pointer fields written as `weak`
+/// says.
 pub(crate) fn record_doc<'a>(
     db: &Db<'a>,
     index: u32,
-    owners: Option<&Owners>,
+    weak: WeakPointers<'_>,
 ) -> Result<Option<Doc<'a>>, Halt> {
-    build(db, index, owners, None).map(|(doc, _)| doc)
+    build(db, index, weak, None).map(|(doc, _)| doc)
 }
 
 /// `record_doc` with the weak targets and owned instances it met.
 pub(crate) fn traced_doc<'a>(db: &Db<'a>, index: u32) -> Result<(Option<Doc<'a>>, Trace), Halt> {
-    build(db, index, None, Some(Trace::default()))
+    build(db, index, WeakPointers::PoolIndex, Some(Trace::default()))
         .map(|(doc, trace)| (doc, trace.unwrap_or_default()))
 }
 
 fn build<'a>(
     db: &Db<'a>,
     index: u32,
-    owners: Option<&Owners>,
+    weak: WeakPointers<'_>,
     trace: Option<Trace>,
 ) -> Result<(Option<Doc<'a>>, Option<Trace>), Halt> {
     let mut b = Builder {
@@ -226,7 +226,7 @@ fn build<'a>(
         steps: 0,
         size: 0,
         scanned: 0,
-        owners,
+        weak,
         trace,
     };
     let doc = match b.record(index)? {
@@ -721,7 +721,12 @@ impl<'a> Builder<'_, 'a> {
         if let Some(t) = &mut self.trace {
             t.weak.push(instance);
         }
-        let value = match self.owners.and_then(|o| o.address(instance)) {
+        let address = match self.weak {
+            WeakPointers::Bare => Some(""),
+            WeakPointers::Owner(o) => o.address(instance),
+            WeakPointers::PoolIndex => None,
+        };
+        let value = match address {
             Some(address) => format!("{target}[{address}]"),
             None => format!("{target}[{v:04X}]"),
         };

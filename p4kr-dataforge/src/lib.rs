@@ -11,6 +11,19 @@ pub mod value;
 pub use outputs::{Output, SHARED_ROOT, has_trace, safe_relative};
 pub use owners::Owners;
 
+/// How a weak pointer field names its target. Weak array elements are expanded in every mode.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum WeakPointers<'o> {
+    /// `Type[XXXX]`, the target's index in its struct's pool: unforge's output.
+    #[default]
+    PoolIndex,
+    /// `Type[<guid>/<path>]` where `Owners` knows the target, the pool index otherwise
+    /// (`--stable-pointers`).
+    Owner(&'o Owners),
+    /// `Type[]`: the type alone, no target (`--bare-pointers`).
+    Bare,
+}
+
 /// An instance of a struct's pool: (struct, index in the pool).
 pub type Instance = (u32, u32);
 

@@ -3,7 +3,7 @@
 //! struct shared by 50,000 instances, fanned-out pointers, endless paths and names,
 //! inline classes nested 70,000 levels deep).
 
-use p4kr_dataforge::{Db, Owners, RecordError};
+use p4kr_dataforge::{Db, Owners, RecordError, WeakPointers};
 use p4kr_xmlwrite::MAX_OUTPUT;
 use std::time::{Duration, Instant};
 
@@ -589,29 +589,32 @@ fn stable_pointers_name_the_owner_of_the_target() {
     let db = Db::open(&bytes).expect("open");
     let outputs = db.outputs();
     let owners = Owners::build(&db);
-    let text = |n: usize, owners: Option<&Owners>| {
+    let text = |n: usize, weak: WeakPointers| {
         let xml = db
-            .render_with(&outputs[n], owners)
+            .render_with(&outputs[n], weak)
             .expect("render")
             .expect("file");
         String::from_utf8(xml).expect("utf-8")
     };
     let guid = "07070707-0707-0707-0707-070707070707";
-    let zero = text(0, Some(&owners));
+    let zero = text(0, WeakPointers::Owner(&owners));
     assert!(
         zero.contains(&format!("<link value=\"Part[{guid}/part/Part]\" />")),
         "{zero}"
     );
-    let one = text(1, Some(&owners));
+    let one = text(1, WeakPointers::Owner(&owners));
     assert!(
         one.contains(&format!("<link value=\"Part[{guid}]\" />")),
         "{one}"
     );
-    let two = text(2, Some(&owners));
+    let two = text(2, WeakPointers::Owner(&owners));
     assert!(two.contains("<link value=\"Part[0002]\" />"), "{two}");
     // Without owners, the reference's pool index, as before.
-    assert!(text(0, None).contains("<link value=\"Part[0000]\" />"));
-    assert_eq!(db.render(&outputs[0]), db.render_with(&outputs[0], None));
+    assert!(text(0, WeakPointers::PoolIndex).contains("<link value=\"Part[0000]\" />"));
+    assert_eq!(
+        db.render(&outputs[0]),
+        db.render_with(&outputs[0], WeakPointers::PoolIndex)
+    );
 }
 
 #[test]
@@ -641,7 +644,7 @@ fn stable_pointer_paths_index_same_name_siblings_and_prefer_owning_edges() {
     let db = Db::open(&bytes).expect("open");
     let owners = Owners::build(&db);
     let xml = db
-        .render_with(&db.outputs()[0], Some(&owners))
+        .render_with(&db.outputs()[0], WeakPointers::Owner(&owners))
         .expect("render")
         .expect("file");
     let xml = String::from_utf8(xml).expect("utf-8");
@@ -649,5 +652,59 @@ fn stable_pointer_paths_index_same_name_siblings_and_prefer_owning_edges() {
     assert!(
         xml.contains(&format!("<link value=\"Part[{guid}/parts/Part[2]]\" />")),
         "{xml}"
+    );
+}
+
+#[test]
+fn bare_pointers_drop_only_the_target_of_weak_fields() {
+    // A weak field becomes `Type[]`, owned target or not; the weak array (expanded), the strong
+    // array and every other byte stay as with the pool index.
+    let mut db = Dcb::default();
+    for v in [0u16, 1] {
+        db.value(T_STRONG, &pointer(1, v));
+    }
+    db.value(T_WEAK, &pointer(1, 1));
+    let holder = [array(1, 0), array(2, 0), pointer(1, 1), pointer(1, 2)].concat();
+    db.structure(
+        "Holder",
+        &[
+            ("seen", WEAK, SIMPLE_ARRAY, 0),
+            ("parts", STRONG, SIMPLE_ARRAY, 0),
+            ("link", WEAK, ATTRIBUTE, 0),
+            ("loose", WEAK, ATTRIBUTE, 0),
+        ],
+        1,
+        &holder,
+    );
+    let parts: Vec<u8> = [10i32, 11, 12]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    db.structure("Part", &[("v", I32, ATTRIBUTE, 0)], 3, &parts);
+    db.record("Holder.one", "a/one.xml", 0, 0);
+    let bytes = db.build();
+    let db = Db::open(&bytes).expect("open");
+    let text = |weak| {
+        let xml = db
+            .render_with(&db.outputs()[0], weak)
+            .expect("render")
+            .expect("file");
+        String::from_utf8(xml).expect("utf-8")
+    };
+    let plain = text(WeakPointers::PoolIndex);
+    let bare = text(WeakPointers::Bare);
+    assert!(plain.contains("<link value=\"Part[0001]\" />"), "{plain}");
+    assert!(plain.contains("<loose value=\"Part[0002]\" />"), "{plain}");
+    let expected = plain
+        .replace("<link value=\"Part[0001]\" />", "<link value=\"Part[]\" />")
+        .replace(
+            "<loose value=\"Part[0002]\" />",
+            "<loose value=\"Part[]\" />",
+        );
+    assert_eq!(bare, expected);
+    assert_eq!(
+        bare.matches("<Part ").count(),
+        3,
+        "weak array still expanded: {bare}"
     );
 }
