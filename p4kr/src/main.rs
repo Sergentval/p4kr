@@ -1,7 +1,7 @@
 //! p4kr: list, extract and verify the entries of a Data.p4k archive.
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use p4kr_core::dcb::{skip_filter, without_skipped, write_outputs_with};
+use p4kr_core::dcb::{PointerMode, skip_filter, without_skipped, write_outputs_with};
 use p4kr_core::extract::{Extras, Options, extract_with};
 use p4kr_core::{Archive, Filter, Key, Verify};
 use p4kr_cryxml::{Outcome, convert};
@@ -63,7 +63,7 @@ enum Cmd {
         #[command(flatten)]
         skip: SkipRecords,
         #[command(flatten)]
-        pointers: StablePointers,
+        pointers: PointerOpts,
         /// No progress bar
         #[arg(long)]
         quiet: bool,
@@ -92,7 +92,7 @@ enum Cmd {
         #[command(flatten)]
         skip: SkipRecords,
         #[command(flatten)]
-        pointers: StablePointers,
+        pointers: PointerOpts,
         /// No progress bar
         #[arg(long)]
         quiet: bool,
@@ -131,13 +131,37 @@ struct SkipRecords {
     paths: Vec<String>,
 }
 
+/// How DataForge weak pointer fields are written; default `Type[XXXX]` (pool index), like unforge.
 #[derive(Args)]
-struct StablePointers {
+struct PointerOpts {
     /// DataForge weak pointers name the record and path that hold their target
     /// (`Type[<guid>/<path>]`) instead of its pool index (`Type[XXXX]`), which shifts every patch;
     /// differs from unforge; with extract: needs --xml
-    #[arg(long = "stable-pointers")]
-    on: bool,
+    #[arg(long = "stable-pointers", conflicts_with = "bare")]
+    stable: bool,
+    /// DataForge weak pointers keep their type and drop their target (`Type[]`), for consumers
+    /// that never follow them; differs from unforge; with extract: needs --xml
+    #[arg(long = "bare-pointers")]
+    bare: bool,
+}
+
+impl PointerOpts {
+    fn mode(&self) -> PointerMode {
+        match (self.stable, self.bare) {
+            (true, _) => PointerMode::Stable,
+            (_, true) => PointerMode::Bare,
+            _ => PointerMode::PoolIndex,
+        }
+    }
+
+    /// The option given, for an error message.
+    fn flag(&self) -> Option<&'static str> {
+        match self.mode() {
+            PointerMode::Stable => Some("--stable-pointers"),
+            PointerMode::Bare => Some("--bare-pointers"),
+            PointerMode::PoolIndex => None,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -206,7 +230,7 @@ struct Mode {
     verify: Verify,
     fail_fast: bool,
     xml: bool,
-    stable_pointers: bool,
+    pointers: PointerMode,
     quiet: bool,
 }
 
@@ -234,7 +258,7 @@ fn run_read(
         progress: Some(bar.counter()),
         records: Some(bar.records()),
         skip_records: skip,
-        stable_pointers: mode.stable_pointers,
+        pointers: mode.pointers,
     };
     let result = extract_with(&a, &indices, &opts, &extras);
     bar.finish();
@@ -260,7 +284,7 @@ fn run_read(
 struct DcbMode<'a> {
     threads: usize,
     skip: Option<&'a Filter>,
-    stable_pointers: bool,
+    pointers: PointerMode,
     quiet: bool,
 }
 
@@ -268,7 +292,7 @@ fn run_dcb(input: &Path, out: &Path, mode: &DcbMode<'_>) -> Result<u8, u8> {
     let DcbMode {
         threads,
         skip,
-        stable_pointers,
+        pointers,
         quiet,
     } = *mode;
     let data = std::fs::read(input).map_err(|e| {
@@ -288,7 +312,7 @@ fn run_dcb(input: &Path, out: &Path, mode: &DcbMode<'_>) -> Result<u8, u8> {
         &HashSet::new(),
         threads,
         Some(bar.counter()),
-        stable_pointers,
+        pointers,
     );
     bar.finish();
     let d = result.map_err(|e| {
@@ -407,15 +431,15 @@ fn run(cmd: Option<Cmd>) -> Result<u8, u8> {
                 eprintln!("--skip-record needs --xml");
                 return Err(2);
             }
-            if !xml && pointers.on {
-                eprintln!("--stable-pointers needs --xml");
+            if let Some(flag) = pointers.flag().filter(|_| !xml) {
+                eprintln!("{flag} needs --xml");
                 return Err(2);
             }
             let mode = Mode {
                 verify: if verify { Verify::Full } else { Verify::Crc },
                 fail_fast,
                 xml,
-                stable_pointers: pointers.on,
+                pointers: pointers.mode(),
                 quiet,
             };
             let skip = skip_filter(&skip.paths);
@@ -431,7 +455,7 @@ fn run(cmd: Option<Cmd>) -> Result<u8, u8> {
                 verify: Verify::Full,
                 fail_fast: false,
                 xml: false,
-                stable_pointers: false,
+                pointers: PointerMode::PoolIndex,
                 quiet,
             };
             run_read(&archive, &read, &sel, None, mode, None)
@@ -449,7 +473,7 @@ fn run(cmd: Option<Cmd>) -> Result<u8, u8> {
             &DcbMode {
                 threads,
                 skip: skip_filter(&skip.paths).as_ref(),
-                stable_pointers: pointers.on,
+                pointers: pointers.mode(),
                 quiet,
             },
         ),

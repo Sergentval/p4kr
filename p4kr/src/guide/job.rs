@@ -55,7 +55,7 @@ impl Job {
             records: Some(bar.records()),
             skip_records: None,
             // The guided mode writes what unforge writes.
-            stable_pointers: false,
+            pointers: p4kr_core::dcb::PointerMode::PoolIndex,
         };
         let started = Instant::now();
         let result = extract_with(&self.archive, &self.indices, &opts, &extras);

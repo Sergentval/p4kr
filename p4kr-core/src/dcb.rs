@@ -37,6 +37,18 @@ pub struct DcbReport {
     pub pointers: Option<PointerCount>,
 }
 
+/// How weak pointer fields are written (see `p4kr_dataforge::WeakPointers`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PointerMode {
+    /// `Type[XXXX]`, the pool index: unforge's output.
+    #[default]
+    PoolIndex,
+    /// `Type[<guid>/<path>]` (`--stable-pointers`): two more passes over the records.
+    Stable,
+    /// `Type[]` (`--bare-pointers`).
+    Bare,
+}
+
 /// Weak pointer fields named by their owner (`resolved`) out of `total`; the others keep the pool index.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PointerCount {
@@ -387,14 +399,13 @@ struct Slot<'a> {
     gate: &'a Gate,
 }
 
-fn write_one(db: &Db, o: &Output, dir: &Path, slot: &Slot, owners: Option<&Owners>) -> Done {
+fn write_one(db: &Db, o: &Output, dir: &Path, slot: &Slot, weak: WeakPointers<'_>) -> Done {
     let Some(rel) = usable_relative(&o.path) else {
         return Done::Failed(RecordError::UnsafePath);
     };
     if matches!(slot.gate, Gate::Clash) {
         return Done::Failed(RecordError::Collision);
     }
-    let weak = owners.map_or(WeakPointers::PoolIndex, WeakPointers::Owner);
     let data = match db.render_with(o, weak) {
         Ok(Some(data)) => data,
         Ok(None) => return Done::Skipped,
@@ -439,7 +450,7 @@ fn other(msg: String) -> P4kError {
 /// `.dcb`s in the same folder never write the same one). Returns the summary and the written paths. Error
 /// only if the write cannot start; a failed record does not stop the others.
 /// The `reserved.yielding` entries targeted by a record are first displaced (see `Claim`).
-/// `stable`: weak pointers name the owner of their target (`--stable-pointers`).
+/// `pointers`: how weak pointer fields are written.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_job(
     db: &Db<'_>,
@@ -449,7 +460,7 @@ pub(crate) fn write_job(
     threads: usize,
     entry: usize,
     progress: Option<&AtomicUsize>,
-    stable: bool,
+    pointers: PointerMode,
 ) -> Result<(DcbReport, Vec<PathBuf>)> {
     std::fs::create_dir_all(dir)?;
     ensure_free(dir)?;
@@ -464,15 +475,19 @@ pub(crate) fn write_job(
         .build()
         .map_err(|e| other(e.to_string()))?;
     let (results, pointers) = pool.install(|| {
-        let stable = stable.then(|| stable_owners(db));
-        let owners = stable.as_ref().map(|(o, _)| o);
+        let stable = (pointers == PointerMode::Stable).then(|| stable_owners(db));
+        let weak = match (pointers, &stable) {
+            (PointerMode::Bare, _) => WeakPointers::Bare,
+            (_, Some((owners, _))) => WeakPointers::Owner(owners),
+            _ => WeakPointers::PoolIndex,
+        };
         let results: Vec<Done> = outputs
             .par_iter()
             .zip(gates.par_iter())
             .enumerate()
             .map(|(n, (o, gate))| {
                 let slot = Slot { n, entry, gate };
-                let done = write_one(db, o, dir, &slot, owners);
+                let done = write_one(db, o, dir, &slot, weak);
                 if let Some(p) = progress {
                     p.fetch_add(1, Relaxed);
                 }
@@ -526,10 +541,18 @@ pub fn write_outputs(
     threads: usize,
     progress: Option<&AtomicUsize>,
 ) -> Result<DcbReport> {
-    write_outputs_with(db, outputs, dir, taken, threads, progress, false)
+    write_outputs_with(
+        db,
+        outputs,
+        dir,
+        taken,
+        threads,
+        progress,
+        PointerMode::PoolIndex,
+    )
 }
 
-/// `write_outputs`; `stable`: weak pointers name the owner of their target (`--stable-pointers`).
+/// `write_outputs`; `pointers`: how weak pointer fields are written.
 pub fn write_outputs_with(
     db: &Db<'_>,
     outputs: &[Output],
@@ -537,13 +560,13 @@ pub fn write_outputs_with(
     taken: &HashSet<PathBuf>,
     threads: usize,
     progress: Option<&AtomicUsize>,
-    stable: bool,
+    pointers: PointerMode,
 ) -> Result<DcbReport> {
     let reserved = Reserved {
         taken,
         yielding: &HashSet::new(),
     };
-    write_job(db, outputs, dir, &reserved, threads, 0, progress, stable).map(|(r, _)| r)
+    write_job(db, outputs, dir, &reserved, threads, 0, progress, pointers).map(|(r, _)| r)
 }
 
 /// Writes the records of `db` under `dir`.
@@ -649,7 +672,7 @@ fn convert_one(
         threads,
         i,
         extras.records.map(|r| &r.done),
-        extras.stable_pointers,
+        extras.pointers,
     )
     .map(|(report, written)| Ok((DcbReport { skipped, ..report }, written)))
 }
@@ -675,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn stable_pointers_are_counted_only_when_asked() {
+    fn stable_pointers_are_counted_only_when_asked_and_bare_ones_drop_the_target() {
         // `weak-pointer`: one weak field, to an instance no record owns (kept as a pool index).
         let input = golden_input("weak-pointer");
         let db = Db::open(&input).unwrap();
@@ -686,8 +709,14 @@ mod tests {
             let xml = std::fs::read(tmp.path().join("lib0/a/one.xml")).unwrap();
             (r.unwrap().pointers, xml)
         };
-        let (plain, plain_xml) = run(false);
-        let (stable, stable_xml) = run(true);
+        let (plain, plain_xml) = run(PointerMode::PoolIndex);
+        let (stable, stable_xml) = run(PointerMode::Stable);
+        let (bare, bare_xml) = run(PointerMode::Bare);
+        assert_eq!(bare, None);
+        let replaced = String::from_utf8(plain_xml.clone())
+            .unwrap()
+            .replace("Leaf[0002]", "Leaf[]");
+        assert_eq!(String::from_utf8(bare_xml).unwrap(), replaced);
         assert_eq!(plain, None);
         assert_eq!(
             stable,
